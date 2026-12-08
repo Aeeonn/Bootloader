@@ -1,8 +1,17 @@
-# bootloader
+# STM32G474 A/B Bootloader
 
-An A/B bootloader to run on a Nucleo-G474RE MCU from ST. Eventually, a lot more features than just that will be added.
+An experimental A/B bootloader and application for the NUCLEO-G474RE. The bootloader selects between two application slots, validates each image's vector table and—when image metadata is available—its CRC, and supports trial boots with watchdog-based fallback.
 
-> **Status:** work in progress.
+Boot metadata is stored in two flash pages. Updates alternate between pages and write a validity marker last, so an interrupted metadata write leaves the previous copy available.
+
+> **Status:** Work in progress. The boot selection and trial-confirmation logic is present, but the repository does not yet include an image-installation workflow to mark a new image `PENDING` and populate its CRC metadata. As a result, trial boot and rollback are not yet demonstrated end to end by the documented debugger-flashing steps.
+
+## Roadmap
+
+- Add an image-installation workflow that writes an application to the inactive slot, records its version, size, and CRC, then marks it `PENDING`.
+- Add an update transport, such as UART or CAN, after the install and verification flow is defined.
+- Add a repeatable demo or test procedure for trial confirmation, watchdog reset, and fallback to the other slot.
+- Document recovery steps for invalid images and interrupted updates.
 
 ## Repository layout
 
@@ -67,5 +76,4 @@ Metadata is only written when something changes, so normal boots cause no flash 
 
 ## License
 
-[GPL-3.0](LICENSE)
 [GPL-3.0](LICENSE)

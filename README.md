@@ -1,17 +1,46 @@
 # STM32G474 A/B Bootloader
 
-An experimental A/B bootloader and application for the NUCLEO-G474RE. The bootloader selects between two application slots, validates each image's vector table and—when image metadata is available—its CRC, and supports trial boots with watchdog-based fallback.
+An A/B bootloader in C for the NUCLEO-G474RE (STM32G474, ARM Cortex-M4). It chooses between two application slots, validates each image and boots the other valid slot when one fails. New images boot on trial under the independent watchdog and are marked bad after 3 unconfirmed attempts. Boot metadata is CRC32-checked and stored on alternating flash pages, so a power loss mid-write leaves the last good record intact.
 
-Boot metadata is stored in two flash pages. Updates alternate between pages and write a validity marker last, so an interrupted metadata write leaves the previous copy available.
+Development started in June 2026 with research into bootloader design and getting familiar with the board. This repository holds the code from October 2026 onward.
 
-> **Status:** Work in progress. The boot selection and trial-confirmation logic is present, but the repository does not yet include an image-installation workflow to mark a new image `PENDING` and populate its CRC metadata. As a result, trial boot and rollback are not yet demonstrated end to end by the documented debugger-flashing steps.
+## Features
+
+- **Dual-slot boot with fallback.** Starts with the active slot, skips slots marked `BAD`, and boots the other slot if the first one is invalid.
+- **Image validation.** On every boot, checks the vector table (initial stack pointer inside SRAM, Thumb reset handler inside the slot). When an image's size and CRC32 are recorded in the metadata, the whole image is CRC-checked too.
+- **Watchdog-supervised trial boots.** A `PENDING` image boots with the independent watchdog running (about 4 s). The application confirms itself after 5 s of healthy running. After 3 unconfirmed attempts, the slot is marked `BAD` and the other slot is used.
+- **Power-loss-safe metadata.** Saves alternate between two flash pages, and the validity marker is written last. The newest valid copy wins, and sequence-number wraparound is handled.
+- **Clean handoff to the application.** SysTick, HAL, RCC and NVIC teardown, `VTOR` relocation, MSP load and a jump to the application's reset handler.
+- **No flash wear on normal boots.** Metadata is only written when something changes.
+- **Safe stop.** If neither slot is bootable, the bootloader stays running and reports it over UART.
+
+## Status
+
+Implemented: boot selection, vector-table validation, fallback to the other slot, CRC32 image checks, trial-boot and confirmation logic, metadata storage and the bootloader-to-app handoff.
+
+In progress: an image-install tool that writes an application to the inactive slot, records its size and CRC32, and marks it `PENDING`. Until it is added, images flashed with the debugger are checked by vector table only, and trial boots can't be started from the flashing steps below.
+
+## Fault-injection test plan
+
+| Test | Method | Expected result | Needs install tool |
+| --- | --- | --- | --- |
+| Erase one slot | Erase slot A or B with STM32CubeProgrammer | Boots the other slot | No |
+| Erase both slots | Erase slots A and B | Prints "No bootable slot" and stays in the bootloader | No |
+| Corrupt the newest metadata page | Edit one byte of that page with STM32CubeProgrammer | Loads the previous metadata page | No |
+| Corrupt both metadata pages | Edit one byte of each page | Resets to defaults (slot A active, both slots `EMPTY`) | No |
+| Power loss during a metadata save | Reset or cut power while `meta_save()` runs | The previous record still loads | No |
+| Corrupt one byte inside an image | Edit a byte past the vector table | CRC fails, slot marked `BAD`, other slot boots | Yes |
+| Interrupted image flashing | Stop programming partway through | CRC fails, slot marked `BAD`, other slot boots | Yes |
+| Image that never confirms | Build an application that hangs before 5 s | 3 watchdog resets, then slot marked `BAD` and other slot boots | Yes |
+
+Results and UART logs will be added here as each test is run.
 
 ## Roadmap
 
-- Add an image-installation workflow that writes an application to the inactive slot, records its version, size, and CRC, then marks it `PENDING`.
-- Add an update transport, such as UART or CAN, after the install and verification flow is defined.
-- Add a repeatable demo or test procedure for trial confirmation, watchdog reset, and fallback to the other slot.
-- Document recovery steps for invalid images and interrupted updates.
+- Image-install tool: write an application to the inactive slot, record its version, size and CRC32, then mark it `PENDING`.
+- Update transport over UART or CAN.
+- Handle flash ECC errors (NMI) when reading a page that was interrupted mid-write, so a power loss can't hang the boot.
+- Run the fault-injection test plan and publish the results with UART logs.
 
 ## Repository layout
 
@@ -62,8 +91,6 @@ Saves alternate between the two metadata pages, and the magic word is written la
 2. A `CONFIRMED` or `EMPTY` slot with a valid image boots straight away, with no flash write.
 3. A `PENDING` slot is a trial boot. The bootloader increments `boot_attempts`, saves, starts the independent watchdog (about 4 s) and jumps. After `META_MAX_BOOT_ATTEMPTS` (3) unconfirmed attempts, the slot is marked `BAD` and the other slot is used.
 4. The application refreshes the watchdog in its main loop. After running for 5 s, it calls `meta_confirm_slot()`, which changes a `PENDING` slot to `CONFIRMED` and clears `boot_attempts`. If the application hangs, the watchdog resets the chip and the attempt counts against the slot.
-
-Metadata is only written when something changes, so normal boots cause no flash wear.
 
 `JumpToApp()` stops SysTick, deinitializes the BSP, GPIO, RCC and HAL, disables and clears all NVIC interrupts, points `SCB->VTOR` at the slot, loads the main stack pointer and branches to the reset handler. The application re-enables interrupts at the start of `main()`.
 
